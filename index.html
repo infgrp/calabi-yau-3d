@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>칼라비–야우 다양체 · Calabi–Yau Manifold (three.js)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; color: #eee;
+               font-family: "HCR Batang", "Batang", "Noto Serif KR", serif; }
+  canvas { display: block; }
+  #hud { position: fixed; top: 0; left: 0; right: 0; text-align: center; pointer-events: none;
+         padding-top: 2.2vh; text-shadow: 0 0 12px #000, 0 0 4px #000; }
+  #title { font-family: "Cambria", "Palatino Linotype", "Times New Roman", serif;
+           font-size: clamp(28px, 4.6vw, 64px); letter-spacing: .02em; line-height: 1.05; }
+  #subtitle { font-size: clamp(13px, 1.4vw, 19px); color: #aab; margin: .35em 0 .9em; }
+  .eq { font-size: clamp(13px, 1.35vw, 21px); margin: .35em 0; color: #f4f4f4; }
+  .katex { font-size: 1.06em; }
+  #note { position: fixed; left: 16px; bottom: 14px; max-width: 460px; font-size: 13.5px;
+          line-height: 1.6; color: #9aa; text-shadow: 0 0 6px #000; }
+  #note b { color: #dde; font-weight: normal; }
+  #credit { position: fixed; right: 16px; bottom: 12px; font-size: 12px; color: #667; }
+  .hidden { display: none !important; }
+  .lil-gui { --font-family: "Malgun Gothic", sans-serif; --font-size: 12.5px; --width: 270px; }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="hud">
+  <div id="title">Calabi–Yau Manifold</div>
+  <div id="subtitle">칼라비–야우 다양체 — 페르마 곡면 z₁ⁿ + z₂ⁿ = 1 의 실 4차원 단면을 3차원으로 투영</div>
+  <div id="eqs"></div>
+</div>
+<div id="note"></div>
+<div id="credit"></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import GUI from 'three/addons/libs/lil-gui.module.min.js';
+
+// ───────────────────────── 기본 무대 ─────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000, 1);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.01, 200);
+camera.position.set(0.5, 0.95, 7.6);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.autoRotateSpeed = 0.6;
+controls.target.set(0, 0.95, 0);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.42, 0.45, 0.0);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ───────────────────────── 설정 ─────────────────────────
+const P = {
+  작품: '칼라비–야우',
+  n: 5,
+  밀도: 1.0,
+  범위ξ: 1.25,
+  자동4D회전: true,
+  회전속도: 0.25,
+  투영각α: 0.6,
+  흐름: 0.18,
+  점크기: 1.0,
+  밝기: 0.8,
+  반짝임: 0.45,
+  색: '흰빛',
+  먼지: true,
+  자동카메라: true,
+  글로우: 0.42,
+  메두사속도: 1.0,
+};
+
+// ───────────────────────── 공통 점 셰이더 조각 ─────────────────────────
+const FRAG = /* glsl */`
+  varying float vA;
+  varying vec3 vC;
+  void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 > 1.0) discard;
+    float core = exp(-r2 * 3.2);
+    gl_FragColor = vec4(vC * core * vA, 1.0);
+  }`;
+
+// ───────────────────────── 칼라비–야우 ─────────────────────────
+// z1 = e^{2πik1/n} cosh(ξ+iθ)^{2/n},  z2 = e^{2πik2/n} (-i sinh(ξ+iθ))^{2/n}
+// → z1^n + z2^n = cosh² − sinh² = 1.  패치 (k1,k2) n² 개를 이어 붙이면 곡면 전체.
+const cyMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uT: { value: 0 }, uN: { value: 5 }, uL: { value: 1.25 },
+    uAlpha: { value: 0.6 }, uBeta: { value: 0 }, uGamma: { value: 0 },
+    uFlow: { value: 0.18 }, uSize: { value: 1.0 }, uBright: { value: 1.0 },
+    uTwinkle: { value: 0.45 }, uColorMode: { value: 0 }, uPR: { value: renderer.getPixelRatio() },
+    uScale: { value: 1.0 },
+  },
+  vertexShader: /* glsl */`
+    attribute vec4 aParam;   // ξ, θ, k1, k2
+    attribute vec2 aMeta;    // kind(0: θ고정선, 1: ξ고정선, 2: 먼지), 위상
+    uniform float uT, uN, uL, uAlpha, uBeta, uGamma, uFlow, uSize, uBright, uTwinkle, uColorMode, uPR, uScale;
+    varying float vA;
+    varying vec3 vC;
+    const float PI = 3.14159265358979;
+
+    vec2 cmul(vec2 a, vec2 b) { return vec2(a.x*b.x - a.y*b.y, a.x*b.y + a.y*b.x); }
+    vec2 cpow(vec2 w, float p) {
+      float r = length(w);
+      if (r < 1e-9) return vec2(0.0);
+      float ph = atan(w.y, w.x) * p;
+      return pow(r, p) * vec2(cos(ph), sin(ph));
+    }
+    vec3 hsv(float h, float s, float v) {
+      vec3 k = clamp(abs(mod(h*6.0 + vec3(0,4,2), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+      return v * mix(vec3(1.0), k, s);
+    }
+
+    void main() {
+      float xi = aParam.x, th = aParam.y, k1 = aParam.z, k2 = aParam.w;
+      float kind = aMeta.x, ph = aMeta.y;
+      float fade = 1.0;
+      // θ 고정선 위의 점은 ξ 방향으로 흘러가며 끝에서 사라졌다 다시 나타난다
+      if (kind < 0.5) {
+        xi = mod(xi + uL + uFlow * uT, 2.0 * uL) - uL;
+        fade = smoothstep(uL, uL * 0.82, abs(xi));
+      }
+      vec2 w1 = vec2(cosh(xi) * cos(th), sinh(xi) * sin(th));          // cosh(ξ+iθ)
+      vec2 w2 = vec2(cosh(xi) * sin(th), -sinh(xi) * cos(th));         // -i sinh(ξ+iθ)
+      float e = 2.0 / uN;
+      vec2 r1 = vec2(cos(2.0*PI*k1/uN), sin(2.0*PI*k1/uN));
+      vec2 r2 = vec2(cos(2.0*PI*k2/uN), sin(2.0*PI*k2/uN));
+      vec2 z1 = cmul(r1, cpow(w1, e));
+      vec2 z2 = cmul(r2, cpow(w2, e));
+
+      // ℝ⁴ = (Re z1, Im z1, Re z2, Im z2) 에서 두 평면 회전 (4차원 회전)
+      vec4 q = vec4(z1.x, z1.y, z2.x, z2.y);
+      float cb = cos(uBeta), sb = sin(uBeta), cg = cos(uGamma), sg = sin(uGamma);
+      q = vec4(cb*q.x - sb*q.w, q.y, q.z, sb*q.x + cb*q.w);   // Re z1 – Im z2 평면
+      q = vec4(q.x, cg*q.y - sg*q.z, sg*q.y + cg*q.z, q.w);   // Im z1 – Re z2 평면
+      vec3 pos = vec3(q.x, q.z, cos(uAlpha)*q.y + sin(uAlpha)*q.w) * uScale;
+
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      gl_Position = projectionMatrix * mv;
+      float base = kind < 1.5 ? 2.2 : 1.5;
+      gl_PointSize = base * uSize * uPR * (6.0 / -mv.z);
+
+      float tw = 1.0 - uTwinkle + uTwinkle * (0.5 + 0.5 * sin(uT * 2.3 + ph * 6.2832));
+      float a = (kind < 1.5 ? 0.85 : 0.32) * tw * fade * uBright;
+      vA = a;
+      if (uColorMode < 0.5) vC = vec3(1.0);
+      else if (uColorMode < 1.5) vC = hsv((k1 * uN + k2) / (uN*uN), 0.55, 1.0);
+      else vC = hsv(0.55 + 0.25 * (th / (0.5*PI)) - 0.08 * xi, 0.5, 1.0);
+    }`,
+  fragmentShader: FRAG,
+  transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+});
+
+let cyPoints = null;
+function buildCY() {
+  if (cyPoints) { scene.remove(cyPoints); cyPoints.geometry.dispose(); }
+  const n = P.n, L = P.범위ξ, D = P.밀도;
+  const H = Math.PI / 2;
+  const thLines = Math.round(10 * Math.sqrt(D)), alongXi = Math.round(150 * Math.sqrt(D));
+  const xiLines = Math.round(15 * Math.sqrt(D)), alongTh = Math.round(55 * Math.sqrt(D));
+  const dust = P.먼지 ? Math.round(900 * D) : 0;
+  const per = thLines * alongXi + xiLines * alongTh + dust;
+  const total = per * n * n;
+  const prm = new Float32Array(total * 4), meta = new Float32Array(total * 2);
+  let o = 0;
+  const push = (xi, th, k1, k2, kind) => {
+    prm[o*4] = xi; prm[o*4+1] = th; prm[o*4+2] = k1; prm[o*4+3] = k2;
+    meta[o*2] = kind; meta[o*2+1] = Math.random(); o++;
+  };
+  for (let k1 = 0; k1 < n; k1++) for (let k2 = 0; k2 < n; k2++) {
+    for (let a = 0; a < thLines; a++) {              // θ 고정, ξ 따라 점선
+      const th = H * a / (thLines - 1);
+      for (let b = 0; b < alongXi; b++) push(-L + 2 * L * (b + Math.random() * 0.3) / alongXi, th, k1, k2, 0);
+    }
+    for (let a = 0; a < xiLines; a++) {              // ξ 고정, θ 따라 점선
+      const xi = -L + 2 * L * a / (xiLines - 1);
+      for (let b = 0; b < alongTh; b++) push(xi, H * b / (alongTh - 1), k1, k2, 1);
+    }
+    for (let i = 0; i < dust; i++) push(-L + 2 * L * Math.random(), H * Math.random(), k1, k2, 2);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('aParam', new THREE.BufferAttribute(prm, 4));
+  g.setAttribute('aMeta', new THREE.BufferAttribute(meta, 2));
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(total * 3), 3)); // 컬링용 더미
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
+  cyMat.uniforms.uN.value = n;
+  cyMat.uniforms.uL.value = L;
+  cyPoints = new THREE.Points(g, cyMat);
+  cyPoints.frustumCulled = false;
+  cyPoints.visible = P.작품 === '칼라비–야우';
+  scene.add(cyPoints);
+  stats.points = total;
+}
+
+// ───────────────────────── Celestial Medusa (참조 이미지의 수식) ─────────────────────────
+// y=i/790, k=(y<8 ? 9+6sin(y⊕9) : 4+cos y)·cos(i+t/4), e=y/3−13,
+// d=√(k²+e²)+cos(e+2t+4(i mod 2)), q=(y·k/5)(2+sin(2d+y−4t))+80,
+// c=d/4−t/2+3(i mod 2), x=q cos c, y=q sin c+9d
+const MED_N = 10000;
+const medPos = new Float32Array(MED_N * 3), medPh = new Float32Array(MED_N);
+for (let i = 0; i < MED_N; i++) medPh[i] = Math.random();
+const medGeo = new THREE.BufferGeometry();
+medGeo.setAttribute('position', new THREE.BufferAttribute(medPos, 3));
+medGeo.setAttribute('aPh', new THREE.BufferAttribute(medPh, 1));
+const medMat = new THREE.ShaderMaterial({
+  uniforms: { uT: { value: 0 }, uSize: { value: 1 }, uBright: { value: 1 }, uTwinkle: { value: 0.45 }, uPR: { value: renderer.getPixelRatio() } },
+  vertexShader: /* glsl */`
+    attribute float aPh;
+    uniform float uT, uSize, uBright, uTwinkle, uPR;
+    varying float vA; varying vec3 vC;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      gl_PointSize = 2.3 * uSize * uPR * (6.0 / -mv.z);
+      vA = 0.8 * uBright * (1.0 - uTwinkle + uTwinkle * (0.5 + 0.5 * sin(uT * 2.3 + aPh * 6.2832)));
+      vC = vec3(1.0);
+    }`,
+  fragmentShader: FRAG,
+  transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+});
+const medPoints = new THREE.Points(medGeo, medMat);
+medPoints.frustumCulled = false;
+scene.add(medPoints);
+
+// 몸통 전체의 가운데(시간 평균)를 미리 구해 화면 중앙에 둔다
+const medC = { x: 0, y: 0 };
+function medusaCenter() {
+  let sx = 0, sy = 0, m = 0;
+  for (let f = 0; f < 24; f++) {
+    medC.x = medC.y = 0; updateMedusa(f * 0.7, true);
+    for (let i = 0; i < MED_N; i++) { sx += medRaw[i * 2]; sy += medRaw[i * 2 + 1]; m++; }
+  }
+  medC.x = sx / m; medC.y = sy / m;
+}
+const medRaw = new Float32Array(MED_N * 2);
+function updateMedusa(t) {
+  const S = 1 / 95;
+  for (let i = 0; i < MED_N; i++) {
+    const y0 = i / 790;
+    const odd = i & 1;
+    const k = (y0 < 8 ? 9 + 6 * Math.sin((y0 | 0) ^ 9) : 4 + Math.cos(y0)) * Math.cos(i + t / 4);
+    const e = y0 / 3 - 13;
+    const d = Math.hypot(k, e) + Math.cos(e + 2 * t + 4 * odd);
+    const q = y0 * k / 5 * (2 + Math.sin(2 * d + y0 - 4 * t)) + 80;
+    const c = d / 4 - t / 2 + 3 * odd;
+    const x = q * Math.cos(c), y = q * Math.sin(c) + 9 * d;
+    medRaw[i * 2] = x; medRaw[i * 2 + 1] = y;
+    // 캔버스 좌표(아래로 +y)를 뒤집고, 깊이는 k(촉수 굵기)로 살짝 띄운다
+    medPos[i * 3] = (x - medC.x) * S;
+    medPos[i * 3 + 1] = -(y - medC.y) * S + 0.35;
+    medPos[i * 3 + 2] = k * 2.2 * S;
+  }
+  medGeo.attributes.position.needsUpdate = true;
+}
+medusaCenter();
+
+// ───────────────────────── 글자(수식·설명) ─────────────────────────
+const TEX = {
+  '칼라비–야우': {
+    title: 'Calabi–Yau Manifold',
+    sub: '칼라비–야우 다양체 — 페르마 곡면 z₁ⁿ + z₂ⁿ = 1 의 실 4차원 단면을 3차원으로 투영',
+    eqs: [
+      String.raw`z_1^{\,n}+z_2^{\,n}=1,\qquad (z_1,z_2)\in\mathbb{C}^2`,
+      String.raw`z_1=e^{2\pi i k_1/n}\cosh(\xi+i\theta)^{2/n},\quad z_2=e^{2\pi i k_2/n}\bigl(-i\sinh(\xi+i\theta)\bigr)^{2/n}`,
+      String.raw`0\le\theta\le\tfrac{\pi}{2},\quad |\xi|\le L,\quad k_1,k_2\in\{0,1,\dots,n-1\}`,
+      String.raw`(x,\,y,\,z)=\bigl(\operatorname{Re}z_1,\ \operatorname{Re}z_2,\ \cos\alpha\,\operatorname{Im}z_1+\sin\alpha\,\operatorname{Im}z_2\bigr)`,
+    ],
+    note: `<b>z₁ⁿ + z₂ⁿ = 1</b> 은 복소 2차원 공간 ℂ² 안의 복소 곡선(실 2차원 곡면)입니다.
+      cosh² − sinh² = 1 을 이용해 한 조각을 매개화하고, 1의 n제곱근 e<sup>2πik/n</sup> 을 곱해 <b>n² 개의 조각</b>을 이어 붙였습니다.
+      실 4차원 (Re z₁, Im z₁, Re z₂, Im z₂) 의 곡면을 3차원에 그리려고 한 축을 각 α 로 섞어 투영합니다.
+      4차원 회전을 켜면 곡면이 스스로를 통과하며 뒤집히는 것처럼 보입니다. 점선은 θ·ξ 등고선이고, θ 고정선의 점은 ξ 방향으로 흘러갑니다.
+      <br>마우스: 회전 · 휠: 확대 · <b>H</b>: 글자/패널 숨기기`,
+  },
+  'Celestial Medusa': {
+    title: 'Celestial Medusa',
+    sub: '참조 이미지의 수식 — 점 10 000개가 매 순간 움직이는 해파리',
+    eqs: [
+      String.raw`y=\tfrac{i}{790},\quad k=\bigl(y<8\ ?\ 9+6\sin(y\oplus 9)\ :\ 4+\cos y\bigr)\cdot\cos\!\bigl(i+\tfrac{t}{4}\bigr)`,
+      String.raw`e=\tfrac{y}{3}-13,\quad d=\sqrt{k^2+e^2}+\cos\bigl(e+2t+4(i \bmod 2)\bigr)`,
+      String.raw`q=\tfrac{y\cdot k}{5}\cdot\bigl(2+\sin(2d+y-4t)\bigr)+80`,
+      String.raw`c=\tfrac{d}{4}-\tfrac{t}{2}+3(i \bmod 2),\quad x=q\cos c,\quad y=q\sin c+9d`,
+    ],
+    note: `i = 0, 1, …, 9999 인 점마다 위 식을 계산해 (x, y) 에 찍습니다. ⊕ 는 정수 비트 XOR 입니다.
+      i 의 홀짝(i mod 2)에 따라 두 몸통으로 갈리고, 시간 t 가 흐르면 촉수가 꿈틀거립니다.
+      원래는 평면 그림이라 깊이는 k 값으로 살짝만 띄웠습니다.<br>마우스: 회전 · 휠: 확대 · <b>H</b>: 글자/패널 숨기기`,
+  },
+};
+function renderText() {
+  const T = TEX[P.작품];
+  document.getElementById('title').textContent = T.title;
+  document.getElementById('subtitle').textContent = T.sub;
+  const box = document.getElementById('eqs');
+  box.innerHTML = '';
+  for (const s of T.eqs) {
+    const div = document.createElement('div');
+    div.className = 'eq';
+    katex.render(s, div, { throwOnError: false });
+    box.appendChild(div);
+  }
+  document.getElementById('note').innerHTML = T.note;
+  document.getElementById('credit').textContent = P.작품 === 'Celestial Medusa'
+    ? '수식 출처: “Celestial Medusa” (Parth Hirpara)' : 'Fermat quintic 투영 · A. J. Hanson (1994) 매개화';
+}
+
+// ───────────────────────── 패널 ─────────────────────────
+const stats = { points: 0 };
+const gui = new GUI({ title: '칼라비–야우 실험실' });
+gui.add(P, '작품', ['칼라비–야우', 'Celestial Medusa']).onChange(switchWork);
+const fCY = gui.addFolder('다양체');
+fCY.add(P, 'n', 2, 8, 1).name('차수 n (n² 조각)').onFinishChange(buildCY);
+fCY.add(P, '범위ξ', 0.5, 2.0, 0.05).name('ξ 범위 L').onFinishChange(buildCY);
+fCY.add(P, '밀도', 0.3, 2.5, 0.1).name('점 밀도').onFinishChange(buildCY);
+fCY.add(P, '먼지').name('곡면 먼지 점').onChange(buildCY);
+fCY.add(P, '투영각α', 0, Math.PI, 0.01).name('투영각 α').listen();
+fCY.add(P, '자동4D회전').name('4차원 회전');
+fCY.add(P, '회전속도', 0, 1, 0.01).name('4D 회전 속도');
+fCY.add(P, '흐름', 0, 1, 0.01).name('점 흐름 속도');
+fCY.add(P, '색', ['흰빛', '조각별 색', '등고 색']).name('색');
+const fM = gui.addFolder('메두사');
+fM.add(P, '메두사속도', 0, 3, 0.05).name('시간 속도');
+fM.close();
+const fV = gui.addFolder('보기');
+fV.add(P, '점크기', 0.3, 3, 0.05).name('점 크기');
+fV.add(P, '밝기', 0.2, 2.5, 0.05).name('밝기');
+fV.add(P, '반짝임', 0, 1, 0.01).name('반짝임');
+fV.add(P, '글로우', 0, 1.5, 0.01).name('글로우').onChange(v => bloom.strength = v);
+fV.add(P, '자동카메라').name('카메라 자동 회전');
+fV.add({ f: () => saveShot(3840, 2160) }, 'f').name('4K PNG 저장');
+
+function switchWork() {
+  const isCY = P.작품 === '칼라비–야우';
+  if (cyPoints) cyPoints.visible = isCY;
+  medPoints.visible = !isCY;
+  fCY.show(isCY); fM.show(!isCY);
+  isCY ? fM.close() : fM.open();
+  controls.target.set(0, 0.95, 0);
+  renderText();
+}
+
+// URL로 시작 상태: ?work=medusa&n=4
+const qs = new URLSearchParams(location.search);
+if (qs.get('work') === 'medusa') P.작품 = 'Celestial Medusa';
+if (qs.get('n')) P.n = Math.min(8, Math.max(2, +qs.get('n') | 0));
+gui.controllersRecursive().forEach(c => c.updateDisplay());
+
+buildCY();
+switchWork();
+
+// ───────────────────────── 4K 저장 ─────────────────────────
+function saveShot(w, h) {
+  const oldPR = renderer.getPixelRatio(), oldW = innerWidth, oldH = innerHeight;
+  renderer.setPixelRatio(1);
+  renderer.setSize(w, h, false); composer.setSize(w, h);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  cyMat.uniforms.uPR.value = medMat.uniforms.uPR.value = h / oldH;   // 점 크기를 화면과 같은 비율로
+  composer.render();
+  const a = document.createElement('a');
+  a.download = (P.작품 === '칼라비–야우' ? `calabi-yau-n${P.n}` : 'celestial-medusa') + '-4k.png';
+  a.href = renderer.domElement.toDataURL('image/png');
+  a.click();
+  renderer.setPixelRatio(oldPR);
+  renderer.setSize(oldW, oldH); composer.setSize(oldW, oldH);
+  camera.aspect = oldW / oldH; camera.updateProjectionMatrix();
+  cyMat.uniforms.uPR.value = medMat.uniforms.uPR.value = oldPR;
+}
+
+// ───────────────────────── 루프 ─────────────────────────
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+});
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') {
+    for (const id of ['hud', 'note', 'credit']) document.getElementById(id).classList.toggle('hidden');
+    gui.domElement.classList.toggle('hidden');
+  }
+});
+
+const clock = new THREE.Clock();
+let t = 0, beta = 0, gamma = 0, medT = 0;
+function tick() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  t += dt;
+  controls.autoRotate = P.자동카메라;
+  if (P.작품 === '칼라비–야우') {
+    if (P.자동4D회전) {
+      beta += dt * P.회전속도 * 0.6;
+      gamma += dt * P.회전속도 * 0.37;
+      P.투영각α = (0.6 + 0.5 * Math.sin(t * P.회전속도 * 0.5)) % Math.PI;
+    }
+    const u = cyMat.uniforms;
+    u.uT.value = t; u.uAlpha.value = P.투영각α; u.uBeta.value = beta; u.uGamma.value = gamma;
+    u.uFlow.value = P.흐름; u.uSize.value = P.점크기; u.uBright.value = P.밝기; u.uTwinkle.value = P.반짝임;
+    u.uColorMode.value = { '흰빛': 0, '조각별 색': 1, '등고 색': 2 }[P.색];
+    u.uScale.value = 0.92;
+  } else {
+    medT += dt * 0.75 * P.메두사속도;                 // 원작: 프레임마다 t += π/240
+    updateMedusa(medT);
+    const u = medMat.uniforms;
+    u.uT.value = t; u.uSize.value = P.점크기; u.uBright.value = P.밝기; u.uTwinkle.value = P.반짝임;
+  }
+  controls.update();
+  composer.render();
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
